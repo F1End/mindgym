@@ -1,0 +1,10 @@
+[package]
+name = "engine"
+version.workspace = true
+edition.workspace = true
+description = "Framework-agnostic game engine for mindgym"
+
+[dependencies]
+thiserror = "2"
+rand = { version = "0.9", default-features = false, features = ["std"] }
+rand_chacha = "0.9"

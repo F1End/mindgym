@@ -1,0 +1,15 @@
+[package]
+name = "frontend"
+version.workspace = true
+edition.workspace = true
+description = "Leptos/Wasm frontend for mindgym"
+
+[dependencies]
+engine = { path = "../engine" }
+leptos = { version = "0.8", features = ["csr"] }
+leptos_router = "0.8"
+console_error_panic_hook = "0.1"
+console_log = "1"
+log = "0.4"
+getrandom = { version = "0.3", features = ["wasm_js"] }
+web-sys = { version = "0.3", features = ["Window", "HtmlInputElement", "Location", "Performance"] }

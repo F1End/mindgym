@@ -1,0 +1,819 @@
+# MVP Design Summary
+
+## 1. Goal
+
+Build a minimalist, fast web application for short skill-training games, inspired by Zetamac's arithmetic game.
+
+The initial MVP will contain three game types:
+
+1. **Arithmetic**
+2. **Bayes**
+3. **Linear Algebra**
+
+The application should work well on desktop, tablet, and mobile.
+
+The stack is pure Rust: a **Leptos/Wasm** frontend built on top of a shared, framework-agnostic game engine crate, deployed as a static client-side-rendered (CSR) application — no backend server required for the MVP. A minimal Axum backend was part of an earlier iteration of this design and remains documented (Section 3) as a ready-to-adopt future option, but is not part of the current build.
+
+---
+
+## 2. Core Architectural Principle
+
+The **game engine must be completely independent of the web framework and frontend**.
+
+```text
+                 Web application
+                  (static CSR)
+                       |
+                  Leptos/Wasm
+                       |
+                Game interface
+                       |
+                 Game engine
+                       |
+        +---------------+---------------+
+        |               |               |
+    Arithmetic        Bayes       Linear Algebra
+```
+
+The game engine is a plain Rust crate, independent of Leptos, compiled to `wasm32` and linked into the Leptos frontend for config parsing, question generation, answer validation, and scoring — all in-browser.
+
+The engine's native-compilation target (used by an earlier Axum-based design for server-side config validation, Section 3) is not exercised in the current MVP, but nothing about the engine's design assumes a browser — it remains a plain Rust crate that compiles equally well natively, which is what keeps that path open.
+
+The game engine must not know about:
+
+- HTTP
+- Axum
+- Leptos
+- HTML
+- browser APIs
+
+Keeping the engine free of Axum- and Leptos-specific types is still good practice even in a server-less stack: it keeps the engine trivially unit-testable outside a browser (Section 16), and keeps game logic from leaking into the UI layer. It's also precisely what makes Section 3's future Axum option a drop-in addition rather than a rewrite.
+
+---
+
+## 3. Server (not used in the MVP — documented for future migration)
+
+> **Status: not part of the current architecture.** The MVP is a static, server-less Leptos/Wasm application (Section 2). This section preserves the original Axum-based design so that adding a backend later — if a real requirement emerges — does not require rediscovering these decisions from scratch. Nothing here should be built for the MVP.
+
+### Why a server might be added later
+
+Candidate reasons, none of which are current requirements:
+
+- a lightweight server-side check on `GameConfig` before the Wasm bundle downloads (cheaper failure for malformed shared URLs);
+- server-generated seeds, if there's ever a reason not to trust client-generated randomness (e.g. competitive/leaderboard integrity);
+- shortlinks for sharing a specific seeded game;
+- any future feature from Section 18's out-of-scope list (accounts, persistence, leaderboards, multiplayer) that inherently needs a trusted server.
+
+### Original design, preserved as-is
+
+Use **Axum** as the Rust web server.
+
+The server would be intentionally thin.
+
+Responsibilities:
+
+- serve the application
+- route game URLs
+- parse and validate game configuration
+- serve static assets
+- perform server-side rendering if needed by the chosen frontend
+
+The server would **not** maintain game sessions.
+
+There would be no need for:
+
+- database
+- authentication
+- user accounts
+- Redis
+- WebSockets
+- persistent game sessions
+- game API endpoints
+
+A typical request:
+
+```text
+GET /play/arithmetic?add=99-999&mul=10-99&duration=60
+```
+
+The server would parse this into a typed `GameConfig`, using the engine crate compiled *natively* (not Wasm) purely for this validation step, then hand off (static Wasm bundle + validated config + seed) to the browser exactly as described in Section 8's server-seed variant. The server would never run the engine as a game — only validate config with it.
+
+### Migration path, if this is ever adopted
+
+Because the engine crate already compiles to both native and `wasm32` targets (a decision made for other reasons, Section 2), reintroducing Axum is additive, not a redesign:
+
+1. Add an `server` crate to the workspace (Section 19 already reserves this shape) depending on `engine` natively.
+2. Move config parsing (currently done client-side per Section 4) behind a server route; the client-side parsing code doesn't need to be deleted, just no longer the sole path — it stays useful during Wasm boot regardless.
+3. Switch seed generation from client-side (Section 8, current) back to server-side (Section 8's documented alternative).
+4. Deploy the server instead of / in front of the static host.
+
+No changes to `engine`, the games (Arithmetic/Bayes/Linear Algebra), or the core Leptos UI would be required.
+
+---
+
+## 4. Game Configuration and URLs
+
+The URL represents the **game configuration**, not a server-side game instance.
+
+Configuration should be human-readable and shareable.
+
+Example:
+
+```text
+/play/arithmetic?add=99-999&mul=10-99&duration=60
+```
+
+This means:
+
+- addition enabled, operands 99–999
+- multiplication enabled, operands 10–99
+- 60-second game
+
+The presence of an operation parameter enables that operation.
+
+There is **no generic difficulty setting**.
+
+For example:
+
+```text
+/play/arithmetic?add=10-99&mul=2-20&duration=60
+```
+
+can simply be used as a predefined "easy" configuration if desired.
+
+Presets therefore do not need to be part of the game engine. They can be represented by links in the UI or elsewhere.
+
+### Configuration principles
+
+- Missing parameters use sensible defaults where appropriate.
+- Invalid parameters result in a clear configuration error.
+- Unknown parameters can initially be ignored.
+- Configuration is validated before creating the game.
+- Configuration is converted into a typed `GameConfig`.
+- The game engine never parses URLs directly.
+
+---
+
+## 5. Game State
+
+Game state lives in the browser.
+
+Conceptually:
+
+```text
+GameConfig
+    |
+    v
+GameState
+    |
+    +-- current question
+    +-- score
+    +-- questions attempted
+    +-- correct answers
+    +-- incorrect answers
+    +-- elapsed time
+    +-- game status
+```
+
+There is no server to know that a particular game is currently running — the concept doesn't apply to a static CSR deployment.
+
+Refreshing a game URL initially starts a new game.
+
+Transient game state is not stored in the URL.
+
+---
+
+## 6. Game Engine Interface
+
+The game engine should conceptually expose operations such as:
+
+```text
+create_game(config)
+    -> GameState
+
+get_current_question()
+    -> Question
+
+submit_answer(answer)
+    -> AnswerResult
+
+advance/tick()
+    -> GameState
+
+is_finished()
+    -> bool
+```
+
+The exact Rust trait/interface should be designed before implementation.
+
+The important boundary is:
+
+```text
+Frontend
+    |
+    v
+Game adapter/interface
+    |
+    v
+Game engine
+```
+
+The frontend should not directly manipulate game internals.
+
+---
+
+## 7. Game Engine Responsibilities
+
+The game engine owns:
+
+- question generation
+- answer validation
+- scoring
+- game progression
+- game configuration validation
+- random number generation
+- game timing semantics
+- game completion
+- deterministic seeded generation
+
+The frontend owns:
+
+- rendering
+- user input
+- keyboard/touch interaction
+- displaying the timer
+- displaying score
+- navigation
+- visual feedback
+- animations
+
+The frontend should **display game state**, not define its semantics.
+
+---
+
+## 8. Randomness and Seeds
+
+Game generation should be deterministic given:
+
+```text
+GameConfig + Seed
+```
+
+### Seed origin (current: client-side)
+
+With no backend server in the current architecture, the seed is generated **client-side**, in the browser, at game start.
+
+When the browser loads a game URL:
+
+1. the Leptos/Wasm app (using `engine` compiled to `wasm32`) parses and validates `GameConfig` directly from the URL query string,
+2. it generates a random seed locally (e.g. via `getrandom`, backed by `crypto.getRandomValues` in the browser),
+3. it calls `engine::create_game(config, seed)` to produce the first `GameState`.
+
+The engine itself never generates its own seed internally; it is always given one — this stays true regardless of where that seed comes from, which is what makes the server-side alternative below a drop-in swap rather than an engine change.
+
+Refreshing the page repeats steps 1–3 and produces a new seed (and therefore a new game), consistent with Section 5's "refreshing starts a new game."
+
+### Seed origin (future alternative: server-side)
+
+If Axum is reintroduced per Section 3's migration path, seed generation moves server-side instead:
+
+1. Axum parses and validates `GameConfig` natively,
+2. Axum generates a random seed,
+3. Axum serves the static Wasm bundle together with `GameConfig` and the seed as initial client-side data (e.g. embedded in the served HTML or fetched once on load),
+4. the client calls `engine::create_game(config, seed)` exactly as it does today — this call site does not change.
+
+This variant would still avoid server-side rendering of game state itself (no server-computed first question, no timer state): the server's job would still end at delivering `GameConfig + Seed`, for the same hydration-mismatch reasons as originally designed. All game state remains computed client-side either way.
+
+The only things that move between the two variants are *where the seed is generated* and *how it reaches the client* — everything downstream of `create_game(config, seed)` is identical, which is why switching later is additive rather than a redesign (Section 3).
+
+### Uses of an explicit seed
+
+An explicit seed can later be exposed (e.g. as a query parameter) for:
+
+- reproducible games
+- challenges
+- sharing exact question sequences
+- debugging
+- testing
+
+When present, it overrides step 2 above (in either variant) and is used unchanged rather than a new one being generated.
+
+The seed does not need to appear in ordinary URLs initially.
+
+---
+
+# 9. MVP Games
+
+## 9.1 Arithmetic
+
+Arithmetic supports independently configured operand ranges per operation.
+
+Initial operations:
+
+- addition
+- multiplication
+
+Subtraction and division can be added later without changing the architecture.
+
+Example:
+
+```text
+/play/arithmetic?add=99-999&mul=10-99&duration=60
+```
+
+Interpretation:
+
+```text
+addition:
+    both operands independently selected from 99–999
+
+multiplication:
+    both operands independently selected from 10–99
+```
+
+For example:
+
+```text
+347 + 821
+17 × 82
+```
+
+are both valid questions.
+
+The range refers to **operands**, not the result.
+
+A possible Rust representation:
+
+```rust
+struct ArithmeticConfig {
+    addition: Option<OperandRange>,
+    subtraction: Option<OperandRange>,
+    multiplication: Option<OperandRange>,
+    division: Option<OperandRange>,
+    duration: Duration,
+}
+
+struct OperandRange {
+    min: u32,
+    max: u32,
+}
+```
+
+Only addition and multiplication need to be exposed in the initial UI.
+
+---
+
+## 9.2 Bayes
+
+The MVP will keep Bayes deliberately narrow.
+
+The initial goal is a simple probability question that can be answered using the same basic interaction as arithmetic:
+
+```text
+Question
+    |
+    v
+single answer input
+    |
+    v
+submit
+```
+
+The exact Bayes configuration and question-generation rules should be defined during domain-model design.
+
+The engine should nevertheless be designed so that more complex Bayes exercises can be added later.
+
+Potential future areas include:
+
+- multiple hypotheses
+- medical-test problems
+- sequential updating
+- odds form
+- likelihood ratios
+
+These are **not MVP requirements**.
+
+---
+
+## 9.3 Linear Algebra
+
+The MVP will deliberately simplify linear algebra.
+
+The only initial exercise type is **vector length**.
+
+Example:
+
+```text
+v = (3, 4)
+
+||v|| = ?
+```
+
+Answer:
+
+```text
+5
+```
+
+Initial configuration may include vector dimension, e.g.:
+
+```text
+/play/linear-algebra?dimension=2&duration=60
+```
+
+Potential later dimensions:
+
+```text
+dimension=3
+```
+
+The MVP does **not** require:
+
+- matrix input
+- vector input
+- matrix multiplication
+- systems of equations
+- determinants
+- eigenvalues
+
+The purpose is to establish the game architecture with the simplest useful linear-algebra exercise.
+
+---
+
+# 10. Common Answer Model
+
+Although all MVP games can use a simple numeric/text input in the UI, the internal game engine should not assume that every future answer is just an integer.
+
+Conceptually:
+
+```text
+Answer
+├── Integer
+├── Decimal
+└── future answer types
+```
+
+The MVP frontend can expose all current exercises through a simple answer input.
+
+This keeps the UI simple without unnecessarily constraining the game engine.
+
+---
+
+# 11. Timing
+
+The game duration is part of `GameConfig`.
+
+Example:
+
+```text
+duration=60
+```
+
+The game starts explicitly.
+
+The game engine owns the timing semantics.
+
+Initial policy:
+
+- no pause functionality
+- elapsed time continues if the browser tab is backgrounded
+- game ends at its defined end time
+- answers submitted after the end time are rejected
+- frontend displays the remaining time
+
+A monotonic clock should be used for elapsed-time calculations rather than relying on wall-clock differences.
+
+---
+
+# 12. Scoring
+
+The initial scoring model should be simple:
+
+```text
+correct answer   -> +1
+incorrect answer -> 0
+```
+
+The engine should retain enough information to support future scoring changes:
+
+```text
+score
+questions_attempted
+questions_correct
+questions_incorrect
+elapsed_time
+```
+
+Future possibilities such as speed bonuses or streaks should not be implemented in the MVP.
+
+---
+
+# 13. Frontend
+
+## Initial frontend
+
+Use **Leptos + Wasm** as the frontend.
+
+The UI should be intentionally minimalist.
+
+Desktop:
+
+```text
++------------------------------------------+
+| Arithmetic                         00:47 |
+|                                          |
+|                 37 × 8                   |
+|                                          |
+|               [________]                 |
+|                                          |
+|                  17 / 20                 |
++------------------------------------------+
+```
+
+Mobile:
+
+```text
++---------------------+
+| Arithmetic    00:47 |
+|                     |
+|                     |
+|       37 × 8        |
+|                     |
+|    [___________]    |
+|                     |
+|        17 / 20      |
++---------------------+
+```
+
+The interface should be designed as a responsive, single-column experience rather than as a desktop UI subsequently adapted to mobile.
+
+## Numeric Input Handling
+
+The answer field accepts plain, locale-independent numeric text. This keeps parsing trivial and avoids ambiguity between decimal and thousands separators across locales.
+
+Accepted characters:
+
+- digits `0-9`
+- a single leading `-` for negative numbers
+- a single `.` as the decimal separator (for games that require decimals, e.g. Linear Algebra)
+
+Explicitly **not** supported in the MVP:
+
+- `,` as a decimal or grouping separator
+- scientific notation (`1e5`)
+- whitespace or other formatting characters
+
+Additional rules:
+
+- **Leading zeros are accepted** (e.g. `007`) and parsed normally; the frontend does not attempt to strip or reject them.
+- A lone `-` or `.` with no digits is treated as an incomplete entry, not a valid answer; submission is blocked (or treated as incorrect) until at least one digit is present.
+- Input filtering happens at the keystroke level (rejecting characters outside the set above) as a UX convenience, but the authoritative parse/validation happens once, at submission time, using the same parsing logic regardless of input source — this keeps the engine boundary in Section 6 the single source of truth rather than duplicating validation in the UI.
+- Mobile input type is chosen per game: `inputmode="numeric"` for integer-only answers (Arithmetic, Bayes if it stays integer-based), `inputmode="decimal"` for games that require a decimal point (Linear Algebra), so the correct mobile keypad is shown.
+
+---
+
+## 14. Mobile and Desktop
+
+Both are first-class targets.
+
+Important interaction requirements:
+
+- keyboard-friendly on desktop
+- touch-friendly on mobile
+- automatic input focus
+- large touch targets
+- appropriate mobile input types
+- Enter submits an answer
+- no dependency on hover
+- portrait mode works well
+- minimal visual clutter
+
+The games should optimize for rapid interaction rather than visual complexity.
+
+---
+
+# 15. Engine/Frontend Boundary
+
+Even with a single, committed frontend stack, the game engine stays behind the interface defined in Section 6 rather than being written directly against Leptos types (signals, resources, etc.).
+
+This is not about keeping a door open to another frontend — that possibility has been considered and set aside (Section 22) — but plain separation of concerns: it keeps the engine unit-testable without a browser (Section 16), and keeps Leptos-specific reactivity concerns out of question generation, scoring, and validation.
+
+---
+
+# 16. Testing
+
+The game engine should be testable without a browser or web server.
+
+Tests should cover:
+
+### Configuration
+
+- valid configurations
+- invalid ranges
+- missing settings
+- invalid durations
+- URL parsing
+
+### Question generation
+
+- generated values respect configured ranges
+- generated questions are valid
+- seeded generation is reproducible
+
+### Answer validation
+
+- correct answers accepted
+- incorrect answers rejected
+- edge cases handled correctly
+
+### Scoring
+
+- score changes correctly
+- counters are correct
+- game completion behaves correctly
+
+### Games
+
+Arithmetic, Bayes, and Linear Algebra should each have independent unit tests.
+
+The UI and Axum layers should have separate tests.
+
+---
+
+# 17. Accessibility
+
+The MVP should use:
+
+- semantic HTML
+- visible focus states
+- keyboard operation
+- appropriate labels
+- sufficient contrast
+- state communication that does not rely solely on color
+
+The minimalist UI should make this relatively straightforward.
+
+---
+
+# 18. Explicitly Out of Scope
+
+Do not implement these in the MVP:
+
+- user accounts
+- authentication
+- database
+- persistent game history
+- leaderboards
+- multiplayer
+- WebSockets
+- Redis
+- server-side game sessions
+- pause/resume
+- sophisticated scoring
+- difficulty levels
+- complex linear-algebra input
+- complex Bayes exercises
+- analytics infrastructure
+- admin interface
+
+These can be introduced later if actual requirements justify them.
+
+---
+
+# 19. Initial Project Shape
+
+A reasonable starting structure is a Cargo workspace with the engine as its own crate, so it can be compiled natively (for the server) and to `wasm32` (for the frontend) without duplication:
+
+```text
+project/
+├── Cargo.toml                # workspace root
+│
+├── engine/                   # framework-agnostic, no Axum/Leptos deps
+│   ├── Cargo.toml
+│   └── src/
+│       ├── lib.rs
+│       ├── core.rs
+│       ├── config.rs
+│       ├── errors.rs         # ConfigError, GameError (Section 21)
+│       ├── arithmetic.rs
+│       ├── bayes.rs
+│       └── linear_algebra.rs
+│
+├── frontend/                 # Leptos, depends on `engine` (wasm32 target)
+│   ├── Cargo.toml
+│   └── src/
+│       └── ...
+│
+├── server/                   # NOT part of the MVP build (Section 3).
+│   │                          # Reserved workspace slot for the documented
+│   │                          # future Axum backend; add only if/when that
+│   │                          # migration happens.
+│   └── ...
+│
+└── ...
+```
+
+The `server/` crate is not created for the MVP — `engine` and `frontend` are the only crates actually built and deployed. The slot is shown here only so the future migration path in Section 3 has an obvious, pre-agreed place to land.
+
+The exact Cargo workspace/crate structure can be decided during implementation.
+
+---
+
+# 20. MVP Success Criteria
+
+The MVP is successful when a user can:
+
+1. Open the site.
+2. Select or open a predefined game configuration.
+3. Start an arithmetic, Bayes, or vector-length game.
+4. Play for a configured amount of time.
+5. Enter answers rapidly using desktop or mobile input.
+6. Receive immediate correct/incorrect feedback.
+7. See their score and remaining time.
+8. Finish the game and see the result.
+9. Share a human-readable URL representing the same configuration.
+
+Technically, the MVP should demonstrate that:
+
+- the game engine is independent of the frontend;
+- the application requires no database or user accounts;
+- game configurations can be represented cleanly as URLs;
+- deterministic game generation works;
+- the engine is decoupled from Leptos-specific types and is independently testable (Section 16);
+- the architecture can accommodate additional game types and settings without a fundamental redesign.
+
+---
+
+# 21. Error Types
+
+The engine (and, if Section 3's Axum backend is ever adopted, the server) share a small set of error types rather than each layer inventing its own ad hoc errors. This keeps validation logic in one place and gives the frontend a stable, typed contract to match on.
+
+## 21.1 Configuration errors
+
+Raised while turning raw URL parameters into a typed `GameConfig` (Section 4), before any game exists.
+
+```rust
+enum ConfigError {
+    UnknownGameType(String),
+    InvalidRange { field: String, reason: RangeErrorReason },
+    InvalidDuration(String),
+    MissingRequiredField(String),
+    NoOperationsEnabled, // e.g. arithmetic with neither add nor mul present
+}
+
+enum RangeErrorReason {
+    MinGreaterThanMax,
+    NotANumber,
+    OutOfBounds, // e.g. negative operand range where not allowed
+}
+```
+
+`ConfigError` is what Section 4's "clear configuration error" resolves to concretely. It is produced by parsing, never by the game engine itself — the engine only ever receives an already-valid `GameConfig`.
+
+## 21.2 Game errors
+
+Raised once a game is running, during question generation or answer submission.
+
+```rust
+enum GameError {
+    GameAlreadyFinished,
+    SubmittedAfterEndTime,
+    InvalidAnswerFormat(String), // unparseable input reaching the engine boundary
+    NoCurrentQuestion, // defensive; should not occur in normal flow
+}
+```
+
+`SubmittedAfterEndTime` is the typed form of Section 11's "answers submitted after the end time are rejected" rule. `InvalidAnswerFormat` exists as a defensive boundary case even though Section 13's input filtering should prevent most malformed input from ever reaching the engine.
+
+## 21.3 Design notes
+
+- Both enums derive whatever is idiomatic for the chosen error-handling approach (e.g. `thiserror`), so they can be surfaced as readable messages without duplicating message strings across layers.
+- `ConfigError` and `GameError` are deliberately kept separate: configuration errors are about whether a game can be *created* at all; game errors occur only after a valid game exists. A function's signature (e.g. `create_game(config) -> Result<GameState, ConfigError>` vs. `submit_answer(...) -> Result<AnswerResult, GameError>`) should make this distinction visible.
+- Per-game modules (Arithmetic, Bayes, Linear Algebra) should not define their own parallel error types; game-specific failure reasons become variants (or nested data) within `ConfigError`/`GameError` so the frontend only ever has to handle two error types regardless of how many games exist.
+- These enums are expected to grow as games are added (e.g. Bayes-specific range errors); this section defines the shape, not the final variant list.
+
+---
+
+# 22. Design Alternatives Considered
+
+Three architecture alternatives were discussed and discarded before settling on the current design.
+
+## 22.1 Server-side game engine (rejected)
+
+**Considered:** a backend server hosts the running game engine, generating questions and evaluating answers itself, with the frontend acting as a thin client over an API.
+
+**Rejected because:** it would require server-side game sessions, contradicting Section 18's explicit "no server-side game sessions, no database" MVP scope. It also adds latency to every question/answer round-trip for no benefit here, since nothing in the MVP needs a trusted server-side authority over game state (there's no scoring that matters outside the player's own session, no leaderboard, no anti-cheat requirement). Section 5's "game state lives in the browser" already implied this rejection; it's recorded here explicitly as a considered-and-discarded option.
+
+## 22.2 Dual Leptos/TypeScript frontend via a Wasm-exposed engine (rejected)
+
+**Considered:** keep the engine as a pure Rust crate, but wrap it with a `wasm-bindgen` bridge crate (`engine-wasm`) exposing `create_game`, `submit_answer`, etc. to JavaScript. A Leptos frontend would depend on the engine natively (as a Rust crate); a future TypeScript frontend would depend on the same compiled Wasm artifact through the bridge, load-bearing the original goal of adding a TS frontend "without rewriting the game engine." This was explored as a way to let Leptos and TypeScript be compared empirically while guaranteeing both frontends run identical game logic, rather than risking a TS reimplementation silently drifting from the Rust one.
+
+**Rejected because:** the TypeScript comparison itself was dropped as a project goal — there is no longer a second frontend to keep decoupled from. Keeping the `engine-wasm` bridge crate around with no consumer would add a serialization boundary (`serde-wasm-bindgen`), extra `wasm-bindgen` annotations constraining the engine's public API, and a small binary-size/FFI overhead cost, all for a language interoperability need that no longer exists. The underlying idea — one engine, no per-frontend reimplementation — is preserved in the simpler form of a single `engine` crate, with no bridging layer needed since Leptos consumes Rust directly. (Note: at the time this alternative was evaluated, the current design still included an Axum server, so this entry originally described "native for the server, wasm32 for Leptos" — see 22.3 below for why the server itself was subsequently dropped.)
+
+## 22.3 Axum backend for the MVP (deferred, not rejected outright)
+
+**Considered:** keep the Axum server from the design's earlier iteration, with responsibilities limited to serving the static Wasm bundle, validating `GameConfig` server-side before the bundle downloads, and generating the seed server-side (Section 8's original design).
+
+**Deferred because:** once server-side rendering of game state was already ruled out (Section 8) and no MVP feature requires a trusted server (no accounts, sessions, persistence, or leaderboards — Section 18), the only work genuinely left for Axum was static file serving and a config check that the client can perform just as well itself, since `engine`'s validation logic is plain, I/O-free Rust that runs identically compiled to `wasm32`. Keeping a server running for that residual work didn't match the "minimalist, fast" goal (Section 1) when a static host does the same job with no backend to deploy, patch, or scale.
+
+This is marked **deferred** rather than **rejected** because, unlike 22.1 and 22.2, the reasons to reconsider it are concrete and likely (Section 3): shortlinks, server-trusted seeds for competitive integrity, or any future feature that needs a real backend. The original Axum design (Section 3) and its exact migration path back into the architecture are preserved for this reason, rather than discarded like 22.1 and 22.2.

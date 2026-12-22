@@ -1,5 +1,3 @@
-use std::borrow::Cow;
-
 use leptos::prelude::*;
 use leptos_router::components::{Route, Router, Routes, A};
 use leptos_router::path;
@@ -20,7 +18,7 @@ pub const BASE: &str = match option_env!("APP_BASE") {
 #[component]
 pub fn App() -> impl IntoView {
     view! {
-        <Router base=Some(Cow::Borrowed(BASE))>
+        <Router base=BASE>
             <Routes fallback=|| view! { <NotFound/> }>
                 <Route path=path!("/") view=Home/>
                 <Route path=path!("/play/:game") view=PlayPage/>

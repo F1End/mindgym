@@ -1,13 +1,26 @@
+use std::borrow::Cow;
+
 use leptos::prelude::*;
 use leptos_router::components::{Route, Router, Routes, A};
 use leptos_router::path;
 
 use crate::play::PlayPage;
 
+/// URL prefix the app is served under.
+///
+/// Set at compile time via the `APP_BASE` environment variable, e.g.
+/// `APP_BASE=/my-repo` for GitHub Pages project sites. When unset (local
+/// `trunk serve`, or a root/custom-domain deployment) the prefix is empty.
+/// Must start with `/` and have no trailing slash.
+pub const BASE: &str = match option_env!("APP_BASE") {
+    Some(base) => base,
+    None => "",
+};
+
 #[component]
 pub fn App() -> impl IntoView {
     view! {
-        <Router>
+        <Router base=Some(Cow::Borrowed(BASE))>
             <Routes fallback=|| view! { <NotFound/> }>
                 <Route path=path!("/") view=Home/>
                 <Route path=path!("/play/:game") view=PlayPage/>

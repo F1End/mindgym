@@ -25,8 +25,8 @@ cd frontend
 trunk serve --open
 ```
 
-Trunk serves the app at <http://127.0.0.1:8080>. Presets are available on the
-home page; append query parameters directly to a play URL to customize a game.
+Trunk serves the app at <http://127.0.0.1:8080>. Choose a game on the home page
+to open its settings form, or follow a preset directly.
 
 ## Build
 
@@ -35,9 +35,20 @@ cd frontend
 trunk build --release
 ```
 
+For GitHub Pages project sites, set `APP_BASE` to the repository name so all
+routes and assets resolve under that prefix:
+
+```sh
+cd frontend
+APP_BASE=/mindgym trunk build --release --public-url "$APP_BASE/"
+cp dist/index.html dist/404.html
+```
+
 The deployable static site is written to `frontend/dist`. Game URLs use real
-paths such as `/play/arithmetic`, so configure the static host to rewrite
-unmatched routes to `index.html` (SPA fallback) when deploying.
+paths such as `/configure/arithmetic` and `/play/arithmetic`, so configure the
+static host to rewrite unmatched routes to `index.html` (SPA fallback; `404.html`
+does this on GitHub Pages). The GitHub Actions deploy workflow in
+`.github/workflows/deploy.yml` handles this automatically.
 
 ## Test
 
@@ -45,64 +56,71 @@ unmatched routes to `index.html` (SPA fallback) when deploying.
 cargo test -p engine
 ```
 
-The engine tests cover configuration parsing, seeded reproducibility, answer
-validation, scoring, timing, and late-answer rejection.
+The engine tests cover configuration parsing and canonical serialization,
+registry defaults and hints, seeded reproducibility, answer validation, scoring,
+tries and skipping, timing, and late-answer rejection.
 
 ## Game configuration
 
-Games live at `/play/<game>` and read configuration from the query string. The
-engine receives decoded key/value pairs and is responsible for validation.
+Games live at `/configure/<game>` (settings form) and `/play/<game>` (play
+screen). The settings form builds a canonical config using the engine's
+`parse_config` and `to_query_pairs`; the engine owns all parsing and validation.
 
-### Arithmetic
-
-At least one of `add` or `mul` is required. Ranges are inclusive `min-max`,
-where `0 <= min <= max <= 9999`.
-
-| Parameter | Meaning | Default |
-| --- | --- | --- |
-| `add` | Addition operand range | disabled |
-| `mul` | Multiplication operand range | disabled |
-| `duration` | Length in seconds, 5–600 | 60 |
-
-```text
-/play/arithmetic?add=99-999&mul=10-99&duration=60
-```
-
-### Bayes
-
-Natural-frequency questions have exactly one integer-percentage answer.
+Common parameters:
 
 | Parameter | Meaning | Default |
 | --- | --- | --- |
 | `duration` | Length in seconds, 5–600 | 60 |
+| `tries` | Tries per question; `0` means unlimited, max 100 | 1 |
+| `seed` | Optional unsigned 64-bit integer for reproducibility | random |
+
+At least one subtype row must be enabled. Each row parameter uses inclusive
+integer ranges `min-max` (a single range applies to every input of that row).
+
+| Game | Subtype | Parameter | Input range | Answer range (`:out`) |
+| --- | --- | --- | --- | --- |
+| arithmetic | Addition | `add` | A 0–100000, B 0–100000 | — |
+| arithmetic | Subtraction | `sub` | A 0–100000, B 0–100000 | — |
+| arithmetic | Multiplication | `mul` | A 0–100000, B 0–100000 | — |
+| arithmetic | Division | `div` | Divisor 1–10000, Quotient 0–10000 | — |
+| linear-algebra | 2D vector length | `len2` | Components 1–100 | Length 1–200 |
+| linear-algebra | 3D vector length | `len3` | Components 1–100 | Length 1–200 |
+| bayes | Positive predictive value | `pos` | True positives 1–1000, False positives 1–1000 | Percentage 1–99 |
+
+Multiple ranges in a row are comma-separated, e.g. `pos=1-50,1-50`. Append
+`:out` to target the answer range instead, e.g. `pos=30:out` or
+`len3=5-30:out`.
+
+Flags are appended as `<subtype>_<flag>=1`:
+
+| Flag | Meaning |
+| --- | --- |
+| `sub_neg` | Allow negative subtraction answers (independent A and B draws) |
+
+Examples:
 
 ```text
-/play/bayes?duration=60
+/configure/arithmetic
+/play/arithmetic?add=10-99&mul=2-20&sub=5-20&sub_neg=1&tries=1&duration=60
+/play/bayes?pos=30:out&tries=0&duration=60
+/play/linear-algebra?len2=1-20&len3=5-30:out&duration=60
 ```
 
-### Linear algebra
-
-`dimension` must be `2` or `3`. MVP vectors are generated so their Euclidean
-length is an exact integer.
-
-| Parameter | Meaning | Default |
-| --- | --- | --- |
-| `dimension` | Vector dimension, 2 or 3 | 2 |
-| `duration` | Length in seconds, 5–600 | 60 |
-
-```text
-/play/linear-algebra?dimension=3&duration=60
-```
+On the play screen, Skip reveals the answer and counts as incorrect; hints for
+Bayes and linear-algebra questions toggle by click/tap without affecting score
+or timer; the ± button makes negative answers easy to enter on a phone.
 
 ## Reproducible seeds
 
-Add `seed=42` to any play URL to reproduce its exact question sequence. Numeric
-seeds are used directly; other strings are hashed. Without `seed`, each visit
-uses a fresh random sequence.
+Add a numeric `seed=42` to any play URL to reproduce its exact question
+sequence. Question *i* uses its own RNG derived only from `(seed, i)`, so wrong
+guesses and skipped questions do not change the following question. Non-numeric
+seed values are rejected as `InvalidSeed`. Without `seed`, each visit uses a
+fresh random sequence.
 
 ## Workspace layout
 
-- `engine/` — framework-agnostic game logic, configuration, timing, and tests
-- `frontend/` — Leptos CSR app, clock, seed handling, and rendering
-- `IMPLEMENTATION_PLAN.md` — implementation design and decisions
-- `MVP_design_1.txt` — original product specification
+- `engine/` — framework-agnostic game logic, registry, configuration, timing, and tests
+- `frontend/` — Leptos CSR app with settings form, play screen, hints, clock, and seed handling
+- `DESIGN_CHANGES_v1_to_v2.md` — v1-to-v2 change notes
+- `MVP_design_2.md` — authoritative v2 product and technical design

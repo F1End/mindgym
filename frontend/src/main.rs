@@ -1,8 +1,11 @@
 mod app;
 mod clock;
+mod components;
 mod input;
 mod play;
+mod presets;
 mod seed;
+mod url;
 
 use app::App;
 use leptos::prelude::*;

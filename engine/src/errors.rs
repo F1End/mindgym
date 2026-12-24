@@ -1,9 +1,6 @@
 use thiserror::Error;
 
 /// Errors raised while turning raw query parameters into a typed `GameConfig`.
-///
-/// These are produced by configuration parsing/validation only. A game is
-/// never created from an invalid configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ConfigError {
     #[error("unknown game type: {0}")]
@@ -18,11 +15,32 @@ pub enum ConfigError {
     #[error("invalid duration: {0}")]
     InvalidDuration(String),
 
+    #[error("invalid tries: {0}")]
+    InvalidTries(String),
+
+    #[error("invalid seed: {0}")]
+    InvalidSeed(String),
+
+    #[error("duplicate parameter: {0}")]
+    DuplicateParameter(String),
+
+    #[error("invalid target for {subtype}: {value}")]
+    InvalidTarget { subtype: String, value: String },
+
+    #[error("{subtype} does not support an answer range")]
+    UnsupportedRangeTarget { subtype: String },
+
+    #[error("invalid flag: {key}")]
+    InvalidFlag { key: String },
+
     #[error("missing required field: {0}")]
     MissingRequiredField(String),
 
-    #[error("no operations enabled")]
-    NoOperationsEnabled,
+    #[error("no subtypes enabled")]
+    NoSubtypesEnabled,
+
+    #[error("no valid questions for {subtype}")]
+    NoValidQuestions { subtype: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -35,6 +53,9 @@ pub enum RangeErrorReason {
 
     #[error("value is out of bounds")]
     OutOfBounds,
+
+    #[error("expected {expected} range(s), found {found}")]
+    WrongRangeCount { expected: usize, found: usize },
 }
 
 /// Errors raised once a game exists.

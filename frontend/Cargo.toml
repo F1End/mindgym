@@ -12,4 +12,4 @@ console_error_panic_hook = "0.1"
 console_log = "1"
 log = "0.4"
 getrandom = { version = "0.3", features = ["wasm_js"] }
-web-sys = { version = "0.3", features = ["Window", "HtmlInputElement", "Location", "Performance"] }
+web-sys = { version = "0.3", features = ["Window", "HtmlInputElement", "Location", "Performance", "UrlSearchParams"] }

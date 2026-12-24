@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use crate::answer::Answer;
 use crate::errors::GameError;
+use crate::registry::SubtypeId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArithmeticOp {
@@ -53,6 +54,8 @@ pub enum Prompt {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Question {
     pub id: u64,
+    pub subtype: SubtypeId,
+    pub answer_may_be_negative: bool,
     pub prompt: Prompt,
 }
 
@@ -63,13 +66,23 @@ pub enum GameStatus {
     Finished,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriesLeft {
+    Limited(u32),
+    Unlimited,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameState {
     pub status: GameStatus,
     pub score: u32,
-    pub attempted: u32,
-    pub correct: u32,
-    pub incorrect: u32,
+    pub tries_left: TriesLeft,
+    pub questions_attempted: u32,
+    pub questions_correct: u32,
+    pub questions_incorrect: u32,
+    pub questions_skipped: u32,
+    pub first_try_correct: u32,
+    pub total_guesses: u32,
     pub elapsed: Duration,
     pub remaining: Duration,
     pub duration: Duration,
@@ -82,24 +95,23 @@ impl GameState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AnswerResult {
-    pub correct: bool,
-    pub submitted: Answer,
-    pub expected: Answer,
-    pub next_question: Option<Question>,
-    pub state: GameState,
+pub enum AnswerResult {
+    Correct { first_try: bool },
+    Incorrect { tries_left: TriesLeft },
+    Exhausted { correct_answer: Answer },
 }
 
-/// The framework-agnostic contract every game is played through.
-///
-/// `now` is a monotonically increasing duration supplied by the caller. The
-/// engine owns the timing *semantics* (start time, end time, rejection of late
-/// answers) while the frontend owns the clock and rendering.
-pub trait Game {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkipResult {
+    pub correct_answer: Answer,
+}
+
+pub trait Game: Send {
     fn start(&mut self, now: Duration);
     fn tick(&mut self, now: Duration) -> GameState;
     fn current_question(&self) -> Option<&Question>;
     fn submit_answer(&mut self, raw: &str, now: Duration) -> Result<AnswerResult, GameError>;
+    fn skip(&mut self, now: Duration) -> Result<SkipResult, GameError>;
     fn state(&self) -> GameState;
     fn is_finished(&self) -> bool;
 }

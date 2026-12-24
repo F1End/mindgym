@@ -1,19 +1,13 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Read an explicit seed from the query string. Numeric seeds are used as-is;
-/// other strings are hashed deterministically so a shareable seed parameter
-/// still reproduces the same game.
+/// Read an explicit numeric seed from the query string.
+/// Non-numeric values are rejected by `engine::parse_config` as `InvalidSeed`.
 pub fn from_query(params: &[(String, String)]) -> Option<u64> {
-    let raw = params
+    params
         .iter()
         .rev()
         .find(|(key, _)| key == "seed")
-        .map(|(_, value)| value.as_str())?;
-
-    Some(
-        raw.parse::<u64>()
-            .unwrap_or_else(|_| fnv1a_64(raw.as_bytes())),
-    )
+        .and_then(|(_, value)| value.parse::<u64>().ok())
 }
 
 /// Generate a new client-side seed. `getrandom` is backed by
@@ -33,13 +27,4 @@ pub fn generate() -> u64 {
         .map(|performance| performance.now())
         .unwrap_or(0.0);
     millis.to_bits().rotate_left(17) ^ counter.wrapping_mul(0x9E37_79B9_7F4A_7C15)
-}
-
-fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
 }
